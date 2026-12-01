@@ -1067,6 +1067,113 @@ aim102	; @TEST AIM#102 - a fatal worker error is reported, not discarded
 	kill @g
 	quit
 	;
+aim105	; @TEST YDBAIM#105 - force="+" indexes the value's canonical numeric form, inline
+	quit:aimtype=4  ; this test passes its own type, so the type=4 pass would only run it again
+	; force="+" asks for the canonical M numeric form of the value, +value, in place of a
+	; transformation function that would compute the same thing: AIM builds the coercion into
+	; the trigger code and into the scan's index references, so nothing is called per value.
+	;
+	; Two things a bare +value would get wrong are asserted here:
+	;  - a value that is not a canonical number ("-0.25", "1.50", "010") collates WITH the
+	;    numbers rather than after them, which is the whole point: the index walks in value order
+	;  - an empty piece, and a record whose value node is absent, both stay on the "" subscript.
+	;    +"" is 0, which would collide with a genuine 0 and would put "" somewhere other than
+	;    the subscript every non-string representation gives it (YDBAIM#98)
+	;
+	; The index is on a PIECE, so the coercion wraps $piece() in the generated code and the
+	; expression it coerces is evaluated where force="+" uses the value twice.
+	;
+	; force="+" takes the same types force=1 does - 0 and 4, the ones whose force is a
+	; representation of the value rather than a function - and leaves the type alone, so this is
+	; a type 4 cross reference and not a type 6 one. Types 2 and 6 are rejected below.
+	new g set g="^"_$select(xdref:xdrefloc,1:"")_"aim105"
+	new ecodetest,subs,recsub,aimgbl,before,order,v
+	kill @g
+	set @g@(1,"V")="-0.25^x"	; not a canonical number: indexed as -.25
+	set @g@(2,"V")="1.50^x"		; not a canonical number: indexed as 1.5
+	set @g@(3,"V")="010^x"		; not a canonical number: indexed as 10
+	set @g@(4,"V")="2^x"		; canonical already
+	set @g@(5,"V")=".5^x"		; canonical already
+	set @g@(6,"V")="^x"		; piece 1 present but empty
+	set @g@(7,"X")=""		; a record with no value node at all
+	kill subs,recsub set subs(1)=":",subs(2)="""V""",recsub(1)=":",recsub=2
+	set aimgbl=$$XREFDATA^%YDBAIM(g,.subs,"^",1,0,0,1,0,4,"+",,g,.recsub)
+	;
+	do assert($data(@aimgbl@(1,-.25,1)),"build: -0.25 is indexed as -.25")
+	do assert($data(@aimgbl@(1,1.5,2)),"build: 1.50 is indexed as 1.5")
+	do assert($data(@aimgbl@(1,10,3)),"build: 010 is indexed as 10")
+	do assert($data(@aimgbl@(1,2,4)),"build: 2 is indexed as 2")
+	do assert($data(@aimgbl@(1,.5,5)),"build: .5 is indexed as .5")
+	do assert($data(@aimgbl@(1,"",6)),"build: an empty piece is indexed under the empty string")
+	do assert('$data(@aimgbl@(1,0,6)),"build: an empty piece is NOT indexed under 0")
+	do assert($data(@aimgbl@(1,"",7)),"build: a record with no value node is indexed under the empty string")
+	;
+	; A walk of the index is a walk in value order. Stored as they are in the global, "-0.25",
+	; "010" and "1.50" would be string subscripts and would follow every number instead.
+	; The empty-string entry is read before the loop: it is the first subscript there is, so
+	; $order() from "" would step straight past it.
+	set order=$select($data(@aimgbl@(1,"")):"<null>",1:"none")
+	set v="" for  set v=$order(@aimgbl@(1,v)) quit:""=v  set order=order_","_v
+	do assert(order="<null>,-.25,.5,1.5,2,10","the index walks in value order, got: "_order)
+	;
+	; The triggers produce the same subscripts as the build.
+	set @g@(4,"V")="0003.0^x"
+	do assert('$data(@aimgbl@(1,2,4))&$data(@aimgbl@(1,3,4)),"SET: 0003.0 moves record 4 from 2 to 3")
+	set @g@(1,"V")="^x"
+	do assert('$data(@aimgbl@(1,-.25,1))&$data(@aimgbl@(1,"",1)),"SET: an emptied piece moves to the empty string")
+	set @g@(1,"V")="-0.50^x"
+	do assert('$data(@aimgbl@(1,"",1))&$data(@aimgbl@(1,-.5,1)),"SET: a valued piece leaves the empty string, as -.5")
+	;
+	; The triggers and a fresh build are two implementations of one definition, so compare them.
+	merge before=@aimgbl
+	do UNXREFDATA^%YDBAIM(g,.subs,"^",1,0,0,1,0,4,"+",g,.recsub)
+	set aimgbl=$$XREFDATA^%YDBAIM(g,.subs,"^",1,0,0,1,0,4,"+",,g,.recsub)
+	do assert($$t4same(.before,aimgbl),"the triggered index matches a fresh rebuild")
+	;
+	; A type 6 cross reference is one whose force IS a transformation function, so "+" is not a
+	; value it may take, exactly as force=1 is not: U229, the same error force=1 earns there.
+	do
+	. new $etrap,$estack set $etrap="goto err^"_$T(+0)
+	. set ecodetest="" if $$XREFDATA^%YDBAIM(g,.subs,"^",1,1,0,1,0,6,"+",,g,.recsub)
+	do assert(ecodetest="U229","type 6 with force=""+"" is rejected, got: "_ecodetest)
+	do UNXREFDATA^%YDBAIM(g,.subs,"^",1,0,0,1,0,4,"+",g,.recsub)
+	kill @g
+	;
+	; The same coercion with no record specification, where the value is the whole node, so the
+	; entries are at piece slot 0. This is a type 0 cross reference, through the tt* templates.
+	new g2,aim2
+	set g2="^"_$select(xdref:xdrefloc,1:"")_"aim105b"
+	kill @g2
+	set @g2@(1)="-0.25",@g2@(2)="1.50",@g2@(3)="010",@g2@(4)=""
+	set aim2=$$XREFDATA^%YDBAIM(g2,1,,,0,0,1,0,0,"+")
+	do assert(aim2'=$$XREFDATA^%YDBAIM(g2,1,,,1,0,1,0,2,"$$aim105f^%YDBAIMTEST()"),"type 0 with force=""+"" and the equivalent type 2 transformation function are separate cross references")
+	do assert($data(@aim2@(0,-.25,1))&$data(@aim2@(0,1.5,2))&$data(@aim2@(0,10,3)),"type 0 with force=""+"" indexes canonical numbers")
+	do assert($data(@aim2@(0,"",4))&'$data(@aim2@(0,0,4)),"type 0 with force=""+"" leaves the empty value on """"")
+	set @g2@(5)="0017.40"
+	do assert($data(@aim2@(0,17.4,5)),"SET: type 0 with force=""+"" indexes 0017.40 as 17.4")
+	do
+	. new $etrap,$estack set $etrap="goto err^"_$T(+0)
+	. set ecodetest="" if $$XREFDATA^%YDBAIM(g2,1,,,1,0,1,0,2,"+")
+	do assert(ecodetest="U229","type 2 with force=""+"" is rejected, got: "_ecodetest)
+	do UNXREFDATA^%YDBAIM(g2,1,,,0,0,1,0,0,"+")
+	;
+	; XREFSUB() takes force="+" on the same terms, through the tts* templates.
+	new aimsub
+	set aimsub=$$XREFSUB^%YDBAIM(g2,1,1,,1,0,,"+")
+	do assert($data(@aimsub@(1,1,1))&$data(@aimsub@(1,5,5)),"XREFSUB() with force=""+"" indexes the subscripts")
+	set @g2@("0008.0")=""
+	do assert($data(@aimsub@(1,8,"0008.0")),"XREFSUB() SET: subscript 0008.0 is indexed as 8")
+	do
+	. new $etrap,$estack set $etrap="goto err^"_$T(+0)
+	. set ecodetest="" if $$XREFSUB^%YDBAIM(g2,1,1,1,1,0,2,"+")
+	do assert(ecodetest="U229","XREFSUB() type 2 with force=""+"" is rejected, got: "_ecodetest)
+	do UNXREFSUB^%YDBAIM(g2,1,1,,1,0,,"+")
+	kill @g2
+	quit
+	;
+aim105f(v)	; a transformation function that coerces as force="+" does, for aim105
+	quit $select(""=v:"",1:+v)
+	;
 tjobsym	; @TEST workers receive AIM's own variables, not the caller's symbol table
 	; Builds an XREFDATA() and an XREFSUB() cross reference with four workers while
 	; the caller holds a large local tjobsymjunk and its own name. The
@@ -5335,13 +5442,13 @@ intintrestore ; [no op interrupt; not a typo]
 version ; @TEST Test that VERSION() returns correct versions
 	; DATA went 5 -> 6 when types 1 and 3 became a record specification: the cross
 	; reference NAME changes for them, since type and the record specification both feed the hash.
-	do assert(5.6=$$VERSION^%YDBAIM("DATA"))
-	do assert(5.6=$$VERSION^%YDBAIM("data"))
-	do assert(2.6=$$VERSION^%YDBAIM("SUB"))
-	do assert(2.6=$$VERSION^%YDBAIM("sub"))
-	do assert(7.6=$$VERSION^%YDBAIM)
-	do assert(7.6=$$VERSION^%YDBAIM())
-	do assert(7.6=$$VERSION^%YDBAIM($$^%RANDSTR(5,,"AN")))
+	do assert(5.7=$$VERSION^%YDBAIM("DATA"))
+	do assert(5.7=$$VERSION^%YDBAIM("data"))
+	do assert(2.7=$$VERSION^%YDBAIM("SUB"))
+	do assert(2.7=$$VERSION^%YDBAIM("sub"))
+	do assert(7.7=$$VERSION^%YDBAIM)
+	do assert(7.7=$$VERSION^%YDBAIM())
+	do assert(7.7=$$VERSION^%YDBAIM($$^%RANDSTR(5,,"AN")))
 	quit
 	;
 t4valid	; @TEST type=4 (record specifications): parameter validation

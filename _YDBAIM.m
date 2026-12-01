@@ -19,7 +19,7 @@
 ;
 ; The number in the comment is a minor version number for the software.
 ; Refer to comments before the VERSION() label.
-%YDBAIM;6
+%YDBAIM;7
 	; Top level entry not supported
 	new $etrap,io do etrap
 	set $ecode=",U255,"	; top level entry not supported
@@ -790,6 +790,15 @@ exptempl:(lab)
 	do:npieces
 	. for i=npieces:-3:2 set $zpiece(str,"/",$select(force:i,1:i-1))=""
 	. set str=$ztranslate(str,"/")	; Remove / option separators
+	; force="+" names the value twice, which no prefix and suffix can do, so replace each
+	; @xv1...@xv2 here with xvsubtext() of what it encloses, before @variables are substituted.
+	do:"+"=force
+	. new post,pre,val
+	. for  set pre=$zpiece(str,"@xv1",1) quit:pre=str  do
+	. . set post=$zpiece(str,"@xv1",2,$zlength(str,"@xv1"))
+	. . set val=$zpiece(post,"@xv2",1)
+	. . set:val=post $ecode=",U231,"	; AIM's templates always pair them
+	. . set str=pre_$$xvsubtext(val)_$zpiece(post,"@xv2",2,$zlength(post,"@xv2"))
 	set vars=$zpiece($text(exptempl+-1),": ",2)
 	set outstr=str	; handle case where there are no substitutions
 	for i=1:1:$zlength(vars,",") set tmp=$zpiece(vars,",",i),var=$zpiece(tmp,"$",1),zflag=$zlength(tmp,"$")-1 do:$data(@var)
@@ -833,6 +842,13 @@ exptempl:(lab)
 	; a substitution may bring a line of its own (xr4alv), so count the lines last
 	set multiline=$zlength(outstr,$char(10))-1
 	quit $select(multiline:"<<"_$char(10)_outstr_$c(10),1:$zwrite(outstr))
+
+; M source text for the value subscript of "expr": xv1_expr_xv2, or for force="+" its
+; canonical number, with "" kept as "" because +"" is 0.
+;
+; Uses local variables from XREF*(): force,xv1,xv2
+xvsubtext:(expr)
+	quit $select("+"=force:"$select(""""="_expr_":"""",1:+"_expr_")",1:xv1_expr_xv2)
 
 ; Output metadata for a specific xref variable.
 lsxref:(lvn,xref)
@@ -882,8 +898,13 @@ initxref:
 	. set xfntest=$$^%ZMVALID("set zyx="_xfnp1_"zyx"_xfnp2),$ecode=""	; compile & discard errors
 	. set:$zlength(xfntest) $ecode=",U229,"
 	else  do
-	. set:($zlength(type)&(1'=type)&(4'=type))!($zlength(force)&(1'=force)) $ecode=",U237,"
-	. set:$zlength(force) force=-force
+	. set:($zlength(type)&(1'=type)&(4'=type))!($zlength(force)&(1'=force)&("+"'=force)) $ecode=",U237,"
+	. set:1=force force=-force	; force is "", 1 or "+" here (U237 above), so only 1 is negated
+	;
+	; xv1 and xv2 surround the value in every template; xnl is the subscript of "".
+	if type\2#2 set xv1=xfnp1,xv2=xfnp2,xnl=xfnp1_""""""_xfnp2	; transformation function
+	else  if "+"=force set (xv1,xv2)="",xnl=""""""		; canonical number, via xvsubtext()
+	else  set xv1=$select(force:"""#""_",1:""),xv2="",xnl=$select(force:"""#""",1:"""""")	; "#" if force
 	;
 	; A record specification combines with a transformation function as type=6, but not with
 	; the Fileman bit: 5 and 7 mean nothing (5 is rejected just above).
@@ -928,7 +949,7 @@ mkindxrefdata:
 	set gblind(1)=gbl_"("_$select(constlist(1):locxsub(1),1:"subary(1)")
 	for i=2:1:nsubs set gblind(i)=gblind(i-1)_","_$select(constlist(i):locxsub(i),1:"subary("_i_")")
 	for i=1:1:nsubs set gblind(i)=gblind(i)_")"
-	set xrefind=name_"("_$select($zlength(sep):"k,"_$select(force:"""#""_",1:"")_"pieceval",1:"0,"_$select(force:"""#""_",1:"")_"nodeval")
+	set xrefind=name_"("_$select($zlength(sep):"k,"_$$xvsubtext("pieceval"),1:"0,"_$$xvsubtext("nodeval"))
 	for i=1:1:nsubs do
 	. if constlist(i) do
 	. . if 'omitfix set lastvarsub=i,lastsubind=locxsub(i),xrefind=xrefind_","_lastsubind
@@ -940,12 +961,8 @@ mkindxrefdata:
 	; last subscript as lastsubind itself when that is a literal (a constant last subscript
 	; with omitfix=0), through indirection otherwise; both are per scan.
 	set valind=gblind(nsubs),lastlit=constlist(nsubs)&(lastvarsub=nsubs)
-	if $zlength(sep) set nameind=name_"(-k,"_$select(force:"""#""_",1:"")_"pieceval)",valcntind=name_"(-k)"
-	else  set nameind=name_"("""","_$select(force:"""#""_",1:"")_"nodeval)",valcntind=name_"("""")"
-	do:type\2#2	; Transformation function used for metadata
-	. set valtype=$select($zfind(xrefind,"nodeval"):"nodeval",1:"pieceval")
-	. set xrefind=$zpiece(xrefind,valtype,1)_xfnp1_valtype_xfnp2_$zpiece(xrefind,valtype,2)
-	. set nameind=$zpiece(nameind,valtype,1)_xfnp1_valtype_xfnp2_$zpiece(nameind,valtype,2)
+	if $zlength(sep) set nameind=name_"(-k,"_$$xvsubtext("pieceval")_")",valcntind=name_"(-k)"
+	else  set nameind=name_"("""","_$$xvsubtext("nodeval")_")",valcntind=name_"("""")"
 	;
 	; Types 4 and 6: the scan walks the RECORD global, so subary() holds record subscripts,
 	; while the strings built above name the VALUE global by the value specification's own
@@ -1003,12 +1020,9 @@ mkindxrefsub:
 	for i=1:1:nsnum do
 	. set snum=$zpiece(locsnum,",",i)
 	. set valcntind(i)=name_"("_-snum_")"
-	. if 1<type do
-	. . set nameind(i)=name_"("_-snum_","_xfnp1_"subary("_snum_")"_xfnp2_")"
-	. . set xrefind(i)=name_"("_snum_","_xfnp1_"subary("_snum_")"_xfnp2
-	. else  do
-	. . set nameind(i)=name_"("_-snum_","_$select(force:"""#""_",1:"")_"subary("_snum_"))"
-	. . set xrefind(i)=name_"("_snum_","_$select(force:"""#""_",1:"")_"subary("_snum_")"
+	. set tmp=$$xvsubtext("subary("_snum_")")	; as the cross reference stores it
+	. set nameind(i)=name_"("_-snum_","_tmp_")"
+	. set xrefind(i)=name_"("_snum_","_tmp
 	. set lastsubind="sub1"
 	. for j=1:1:nsubs do:'(constlist(j)&omitfix)&(j'=snum!$zlength(force)!(1<type))
 	. . set lastvarsub=j,lastsubind="subary("_j_")",xrefind(i)=xrefind(i)_","_lastsubind,lastsubind="sub"_j
@@ -2123,19 +2137,6 @@ xr4body:(body)
 xr4subst:
 	new i,jj,onerec,self
 	;
-	; @xv1/@xv2 bracket a value with however this type represents it in the cross reference, and
-	; @xnl is that representation applied to the empty value - the subscript of the empty-string entry:
-	;   type=4, force=0 : nothing at all;              the empty value is ""
-	;   type=4, force=1 : the "#" marker, "#"_value;   the empty value is "#"
-	;   type=6          : the transformation function; the empty value is the function applied to ""
-	; Parameterising it this way is what lets type=6 share every template with type=4,
-	; rather than needing a transformed copy of each one, and it is why the templates
-	; say @xv1...@xv2 instead of the /"#"_//  force conditional the other types use.
-	; E.g. type=6, force="$$f^rtn()": @xv1 is $$f^rtn( and @xv2 is ), so @xv1$ztvalue@xv2 is
-	; $$f^rtn($ztvalue), and @xnl is $$f^rtn("").
-	if type\2#2 set xv1=xfnp1,xv2=xfnp2,xnl=xfnp1_""""""_xfnp2				; type 6: the transformation function around the value; the empty value is it applied to ""
-	else  set xv1=$select(force:"""#""_",1:""),xv2="",xnl=$select(force:"""#""",1:"""""")	; type 4: the "#" marker when force; the empty value is "#" or ""
-	;
 	; The record prefix of the value subscripts: the record specification from the top down to
 	; the last value subscript and the constants that follow it, the deepest node the
 	; value subscripts fix. Every record for them lies under it. Where no subscript varies
@@ -2332,57 +2333,57 @@ rk1	; ; KILL: turn the KILL into ZKILLs, so that the ZKILL triggers retire the e
 	; quit
 
 ttSe0	; ; SET: move the key's entry from the old value of the node to the new
-	; zkill @name(0,/"#"_//$ztoldval,@sub) set @name(0,/"#"_//$ztvalue,@sub)=""
+	; zkill @name(0,@xv1$ztoldval@xv2,@sub) set @name(0,@xv1$ztvalue@xv2,@sub)=""
 
 ttZKe0	; ; ZKILL: remove the key's entry for the value that is going
-	; zkill @name(0,/"#"_//$ztoldval,@sub)
+	; zkill @name(0,@xv1$ztoldval@xv2,@sub)
 
 ttSe1	; ; SET: move the key's entry from the old value of the node to the new; stat=1: the per-value entry counts, name("",value), follow
-	; /set tmp="#"_$ztoldval //if $data(@name(0,/tmp/$ztoldval/,@sub))#10 zkill ^(@lastsub) zkill:1>$increment(@name("",/tmp/$ztoldval/),-1) ^($ztoldval)
-	; /set tmp="#"_$ztvalue //if '$data(@name(0,/tmp/$ztvalue/,@sub)) set ^(@lastsub)="" if $increment(@name("",/tmp/$ztvalue/))
+	; /set tmp="#"_$ztoldval //if $data(@name(0,/tmp/@xv1$ztoldval@xv2/,@sub))#10 zkill ^(@lastsub) zkill:1>$increment(@name("",/tmp/@xv1$ztoldval@xv2/),-1) ^($ztoldval)
+	; /set tmp="#"_$ztvalue //if '$data(@name(0,/tmp/@xv1$ztvalue@xv2/,@sub)) set ^(@lastsub)="" if $increment(@name("",/tmp/@xv1$ztvalue@xv2/))
 
 ttZKe1	; ; ZKILL: remove the key's entry for the value that is going; stat=1: the per-value entry counts follow
-	; /set tmp="#"_$ztoldval //if $data(@name(0,/tmp/$ztoldval/,@sub))#10 zkill ^(@lastsub) zkill:1>$increment(@name("",/tmp/$ztoldval/),-1) ^(/tmp/$ztoldval/)
+	; /set tmp="#"_$ztoldval //if $data(@name(0,/tmp/@xv1$ztoldval@xv2/,@sub))#10 zkill ^(@lastsub) zkill:1>$increment(@name("",/tmp/@xv1$ztoldval@xv2/),-1) ^(/tmp/@xv1$ztoldval@xv2/)
 
 ttSe2	; ; SET: move the key's entry from the old value of the node to the new; stat=2: the per-value entry counts name("",value) and the distinct-value count name("") follow
-	; /set tmp="#"_$ztoldval //if $data(@name(0,/tmp/$ztoldval/,@sub))#10 zkill ^(@lastsub) if 1>$increment(@name("",/tmp/$ztoldval/),-1) zkill ^(/tmp/$ztoldval/) zkill:1>$increment(@name(""),-1) ^("")
-	; /set tmp="#"_$ztvalue //if '$data(@name(0,/tmp/$ztvalue/,@sub)) set ^(@lastsub)="" if (1=$increment(@name("",/tmp/$ztvalue/))),$increment(@name(""))
+	; /set tmp="#"_$ztoldval //if $data(@name(0,/tmp/@xv1$ztoldval@xv2/,@sub))#10 zkill ^(@lastsub) if 1>$increment(@name("",/tmp/@xv1$ztoldval@xv2/),-1) zkill ^(/tmp/@xv1$ztoldval@xv2/) zkill:1>$increment(@name(""),-1) ^("")
+	; /set tmp="#"_$ztvalue //if '$data(@name(0,/tmp/@xv1$ztvalue@xv2/,@sub)) set ^(@lastsub)="" if (1=$increment(@name("",/tmp/@xv1$ztvalue@xv2/))),$increment(@name(""))
 
 ttZKe2	; ; ZKILL: remove the key's entry for the value that is going; stat=2: the per-value and distinct-value counts follow
-	; /set tmp="#"_$ztoldval //if $data(@name(0,/tmp/$ztoldval/,@sub))#10 zkill ^(@lastsub) if 1>$increment(@name("",/tmp/$ztoldval/),-1) zkill ^(/tmp/$ztoldval/) if 1>$increment(@name(""),-1) zkill ^("")
+	; /set tmp="#"_$ztoldval //if $data(@name(0,/tmp/@xv1$ztoldval@xv2/,@sub))#10 zkill ^(@lastsub) if 1>$increment(@name("",/tmp/@xv1$ztoldval@xv2/),-1) zkill ^(/tmp/@xv1$ztoldval@xv2/) if 1>$increment(@name(""),-1) zkill ^("")
 
 ttSp0	; ; SET: for each cross referenced piece i, p and q are the old and the new value of that piece
 	; ; a changed piece moves the key's entry from p to q; an unchanged EMPTY piece is a node created with that piece empty, so the key's empty-string entry for it is made here
-	; for i=@pieces set p=/"#"_//$@zpiece($ztoldval,@sep,i),q=/"#"_//$@zpiece($ztvalue,@sep,i) do
+	; for i=@pieces set p=@xv1$@zpiece($ztoldval,@sep,i)@xv2,q=@xv1$@zpiece($ztvalue,@sep,i)@xv2 do
 	; . if p'=q zkill @name(i,p,@sub) set @name(i,q,@sub)=""
 	; . else  set:'($zlength(q)/-1//) @name(i,"/#//",@sub)=""
 
 ttZKp0	; ; ZKILL: for each cross referenced piece i, remove the key's entry for the value that is going
-	; for i=@pieces zkill @name(i,/"#"_//$@zpiece($ztoldval,@sep,i),@sub)
+	; for i=@pieces zkill @name(i,@xv1$@zpiece($ztoldval,@sep,i)@xv2,@sub)
 
 ttSp1	; ; SET: for each cross referenced piece i, p and q are the old and the new value of that piece
 	; ; a changed piece moves the key's entry from p to q; an unchanged EMPTY piece is a node created with that piece empty, so the key's empty-string entry for it is made here
 	; ; stat=1: the per-value entry counts, name(-i,value), follow
-	; for i=@pieces set p=/"#"_//$@zpiece($ztoldval,@sep,i),q=/"#"_//$@zpiece($ztvalue,@sep,i),j=-i do
+	; for i=@pieces set p=@xv1$@zpiece($ztoldval,@sep,i)@xv2,q=@xv1$@zpiece($ztvalue,@sep,i)@xv2,j=-i do
 	; . if p'=q do
 	; . . if $data(@name(i,p,@sub))#10 zkill ^(@lastsub) zkill:1>$increment(@name(j,p),-1) ^(p)
 	; . . if '($data(@name(i,q,@sub))#10) set ^(@lastsub)="" if $increment(@name(j,q))
 	; . else  if '($zlength(q)/-1//),'($data(@name(i,"/#//",@sub))#10) set ^(@lastsub)="" if $increment(@name(j,"/#//"))
 
 ttZKp1	; ; ZKILL: for each cross referenced piece i, remove the key's entry for the value that is going; stat=1: the per-value entry counts follow
-	; for i=@pieces set j=-i,p=/"#"_//$@zpiece($ztoldval,@sep,i) if $data(@name(i,p,@sub)) zkill ^(@lastsub) zkill:1>$increment(@name(j,p),-1) ^(p)
+	; for i=@pieces set j=-i,p=@xv1$@zpiece($ztoldval,@sep,i)@xv2 if $data(@name(i,p,@sub)) zkill ^(@lastsub) zkill:1>$increment(@name(j,p),-1) ^(p)
 
 ttSp2	; ; SET: for each cross referenced piece i, p and q are the old and the new value of that piece
 	; ; a changed piece moves the key's entry from p to q; an unchanged EMPTY piece is a node created with that piece empty, so the key's empty-string entry for it is made here
 	; ; stat=2: the per-value entry counts name(-i,value) and the distinct-value counts name(-i) follow
-	; for i=@pieces set p=/"#"_//$@zpiece($ztoldval,@sep,i),q=/"#"_//$@zpiece($ztvalue,@sep,i),j=-i do
+	; for i=@pieces set p=@xv1$@zpiece($ztoldval,@sep,i)@xv2,q=@xv1$@zpiece($ztvalue,@sep,i)@xv2,j=-i do
 	; . if p'=q do
 	; . . if $data(@name(i,p,@sub))#10 zkill ^(@lastsub) if 1>$increment(@name(j,p),-1) zkill ^(p) if 1>$increment(@name(j),-1) zkill ^(j)
 	; . . if '($data(@name(i,q,@sub))#10) set ^(@lastsub)="" if (1=$increment(@name(j,q))),$increment(@name(j))
 	; . else  if '($zlength(q)/-1//),'($data(@name(i,"/#//",@sub))#10) set ^(@lastsub)="" if (1=$increment(@name(j,"/#//"))),$increment(@name(j))
 
 ttZKp2	; ; ZKILL: for each cross referenced piece i, remove the key's entry for the value that is going; stat=2: the per-value and distinct-value counts follow
-	; for i=@pieces set j=-i,p=/"#"_//$@zpiece($ztoldval,@sep,i) if $data(@name(i,p,@sub)) zkill ^(@lastsub) if 1>$increment(@name(j,p),-1) zkill ^(p) zkill:1>$increment(@name(j),-1) ^(j)
+	; for i=@pieces set j=-i,p=@xv1$@zpiece($ztoldval,@sep,i)@xv2 if $data(@name(i,p,@sub)) zkill ^(@lastsub) if 1>$increment(@name(j,p),-1) zkill ^(p) zkill:1>$increment(@name(j),-1) ^(j)
 
 ; Types 4 and 6. @xv1/@xv2 bracket a value as this type represents it in the cross reference, and
 ; @xnl is that representation of the empty value, the empty-string entry (xr4subst); that is what
@@ -2554,22 +2555,22 @@ tt2ZKp2	; ; value through the transformation function: ZKILL: for each cross ref
 ; code from xsalv(), which quits the trigger when the node still exists, or by nothing if
 ; no deeper levels are being watched.
 ttsS0	; ; subscript SET: enter the subscript's value under the key, if it is not there
-	; set:'$data(@name(@locsnum,/"#"_//sub@locsnum,@sub)) ^(@lastsubind)=""
+	; set:'$data(@name(@locsnum,@xv1sub@locsnum@xv2,@sub)) ^(@lastsubind)=""
 
 ttsZK0	; ; subscript ZKILL: remove the subscript's value from under the key, if it is there
-	; @xsalive zkill:$data(@name(@locsnum,/"#"_//sub@locsnum,@sub)) ^(@lastsubind)
+	; @xsalive zkill:$data(@name(@locsnum,@xv1sub@locsnum@xv2,@sub)) ^(@lastsubind)
 
 ttsS1	; ; subscript SET: as for stat=0, and the per-value entry counts follow
-	; /set tmp="#"_sub@locsnum //if '$data(@name(@locsnum,/tmp/sub@locsnum/,@sub)) set ^(@lastsubind)="" if $increment(@name(-@locsnum,/tmp/sub@locsnum/))
+	; /set tmp="#"_sub@locsnum //if '$data(@name(@locsnum,/tmp/@xv1sub@locsnum@xv2/,@sub)) set ^(@lastsubind)="" if $increment(@name(-@locsnum,/tmp/@xv1sub@locsnum@xv2/))
 
 ttsZK1	; ; subscript ZKILL: as for stat=0, and the per-value entry counts follow
-	; @xsalive /set tmp="#"_sub@locsnum //if $data(@name(@locsnum,/tmp/sub@locsnum/,@sub)) zkill ^(@lastsubind) zkill:1>$increment(@name(-@locsnum,/tmp/sub@locsnum/),-1) ^(/tmp/sub@locsnum/)
+	; @xsalive /set tmp="#"_sub@locsnum //if $data(@name(@locsnum,/tmp/@xv1sub@locsnum@xv2/,@sub)) zkill ^(@lastsubind) zkill:1>$increment(@name(-@locsnum,/tmp/@xv1sub@locsnum@xv2/),-1) ^(/tmp/@xv1sub@locsnum@xv2/)
 
 ttsS2	; ; subscript SET: as for stat=0, and the per-value and distinct-value counts follow
-	; /set tmp="#"_sub@locsnum //if '$data(@name(@locsnum,/tmp/sub@locsnum/,@sub)) set ^(@lastsubind)="" if 1=$increment(@name(-@locsnum,/tmp/sub@locsnum/)),$increment(@name(-@locsnum))
+	; /set tmp="#"_sub@locsnum //if '$data(@name(@locsnum,/tmp/@xv1sub@locsnum@xv2/,@sub)) set ^(@lastsubind)="" if 1=$increment(@name(-@locsnum,/tmp/@xv1sub@locsnum@xv2/)),$increment(@name(-@locsnum))
 
 ttsZK2	; ; subscript ZKILL: as for stat=0, and the per-value and distinct-value counts follow
-	; @xsalive /set tmp="#"_sub@locsnum //if $data(@name(@locsnum,/tmp/sub@locsnum/,@sub)) zkill ^(@lastsubind) if 1>$increment(@name(-@locsnum,/tmp/sub@locsnum/),-1) zkill ^(/tmp/sub@locsnum/) zkill:1>$increment(@name(-@locsnum),-1) ^(-@locsnum)
+	; @xsalive /set tmp="#"_sub@locsnum //if $data(@name(@locsnum,/tmp/@xv1sub@locsnum@xv2/,@sub)) zkill ^(@lastsubind) if 1>$increment(@name(-@locsnum,/tmp/@xv1sub@locsnum@xv2/),-1) zkill ^(/tmp/@xv1sub@locsnum@xv2/) zkill:1>$increment(@name(-@locsnum),-1) ^(-@locsnum)
 
 tts2S0	; ; subscript SET, value through the transformation function: enter it under the key, if it is not there
 	; set:'$data(@name(@locsnum,@xfnp1sub@locsnum@xfnp2,@sub)) ^(@lastsubind)=""
@@ -2605,7 +2606,7 @@ U227	;"-F-BADEXTREF Extended reference "_$zpiece(gbl,"""|""",2)_" is not a valid
 U228	;"-F-INVSNUM snum="_$get(snum)_" includes subscript numbers that cannot be cross referenced"
 U229	;"-F-BADTRANSFORM  with type>1, force="""_$get(force)_""" is not a valid function entryref"
 U230	;"-F-ALLCONST Cross referencing a subscript requires at least one non-constant subscript; No of subscripts="_nsubs
-U231	;"-F-BADTEMPLATE Trigger "_$get(outstr)_" has incorrect number of / delimiters for text substitution"
+U231	;"-F-BADTEMPLATE Trigger "_$get(outstr)_" is malformed for text substitution: / delimiters not in threes, or an unpaired @xv1/@xv2 value bracket"
 U232	;"-F-BADZINTERRUPT Caller's $ZINTERRUPT handler returned control to %YDBAIM"
 U233	;"-F-JOBERR Error(s) reported by JOB'd process in "_err(i)
 U234	;"-F-JOBFAIL Failed to JOB worker "_$get(i)_" of "_$get(nworkers)_" to scan "_$get(gbl)
